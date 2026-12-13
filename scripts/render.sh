@@ -96,7 +96,9 @@ if git clone -q --depth 1 "https://aur.archlinux.org/$pkgname.git" "$work/aur" 2
 	srcinfo="$work/aur/.SRCINFO"
 	cur_ver=$(sed -n 's/^\tpkgver = //p' "$srcinfo")
 	cur_rel=$(sed -n 's/^\tpkgrel = //p' "$srcinfo")
-	cur_uprel=$(sed -n "s/^\tsource\(_x86_64\)\? = $upname-$cur_ver-\([^-]*\)-\(x86_64\|any\)\.pkg\.tar\.zst::.*/\2/p" "$srcinfo")
+	# Read the upstream release from the URL, not the local file name, which a
+	# template may change (rex-keyring's does).
+	cur_uprel=$(sed -n "s#^\tsource\(_x86_64\)\? = .*::.*/$upname-$cur_ver-\([^-]*\)-\(x86_64\|any\)\.pkg\.tar\.zst\$#\2#p" "$srcinfo")
 fi
 echo "$pkgname: AUR has ${cur_ver:-nothing}-$cur_rel (upstream rel ${cur_uprel:-?}); $channel has $upstream"
 

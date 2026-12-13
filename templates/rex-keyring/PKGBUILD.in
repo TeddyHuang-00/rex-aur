@@ -26,12 +26,16 @@ makedepends=("libarchive")
 
 _repo="https://pkgs.superlogical.com/rex/arch/${_channel}"
 _pkg="${_basename}-${pkgver}-${_upstream_rel}-any.pkg.tar.zst"
-# The same file is published under every architecture; take x86_64's.
-source=("${_pkg}::${_repo}/x86_64/${_pkg}")
-noextract=("${_pkg}")
+# Saved under another name: upstream's file name is exactly the one makepkg
+# gives the package it builds, and makepkg would take the download for an
+# already built package. The same file is published under every
+# architecture; take x86_64's.
+_src="upstream-${_pkg}"
+source=("${_src}::${_repo}/x86_64/${_pkg}")
+noextract=("${_src}")
 sha256sums=('@SHA_ANY@')
 
 package() {
-  bsdtar -xf "$srcdir/${_pkg}" -C "$pkgdir" \
+  bsdtar -xf "$srcdir/${_src}" -C "$pkgdir" \
     --exclude '.PKGINFO' --exclude '.MTREE' --exclude '.INSTALL' --exclude '.BUILDINFO'
 }
