@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Renders the AUR repository for one Rex channel, if the channel has moved on.
+# Renders the AUR repository for one package, if upstream has moved on.
 #
-#   scripts/render.sh CHANNEL PKGNAME OUTDIR
+#   scripts/render.sh PKGNAME OUTDIR
 #
-# It reads the newest package on CHANNEL from Superlogical's own pacman
-# repository, compares it with what the AUR package PKGNAME has now, and, when
-# they differ, writes PKGBUILD, rex.install and .gitignore into OUTDIR. The
+# PKGNAME is an AUR package listed in packages.json, which names the channel
+# and the upstream package it repackages. The script reads that package from
+# Superlogical's own pacman repository for the channel, compares it with what
+# the AUR package has now, and, when they differ, renders
+# templates/UPSTREAM/PKGBUILD.in into OUTDIR with .gitignore and, if the
+# template declares install=, upstream's .INSTALL as UPSTREAM.install. The
 # .SRCINFO is left to whoever publishes OUTDIR (makepkg --printsrcinfo).
 #
 # The pkgrel follows these rules:
@@ -19,11 +22,21 @@
 # and upstream=VERSION to $GITHUB_OUTPUT.
 set -euo pipefail
 
-channel=${1:?channel}
-pkgname=${2:?pkgname}
-out=${3:?outdir}
+pkgname=${1:?pkgname}
+out=${2:?outdir}
 force=${FORCE:-false}
 here=$(cd "$(dirname "$0")/.." && pwd)
+entry=$(jq -ce --arg p "$pkgname" '.[] | select(.pkgname == $p)' "$here/packages.json") || {
+	echo "::error::$pkgname is not in packages.json" >&2
+	exit 1
+}
+channel=$(jq -r .channel <<<"$entry")
+upname=$(jq -r .upstream <<<"$entry")
+template="$here/templates/$upname/PKGBUILD.in"
+[[ -f "$template" ]] || {
+	echo "::error::no template $template" >&2
+	exit 1
+}
 repo="https://pkgs.superlogical.com/rex/arch/$channel"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -34,18 +47,18 @@ output() { [[ -n "${GITHUB_OUTPUT:-}" ]] && echo "$1=$2" >>"$GITHUB_OUTPUT"; ret
 field() { sed -n "/^%$2%\$/{n;p;q}" "$1"; }
 
 declare -A sha file
-upstream=""
+upstream="" pkgarch=""
 for arch in x86_64 aarch64; do
 	mkdir -p "$work/db-$arch"
 	curl -fsSL --retry 3 "$repo/$arch/rex.db" | tar -xz -C "$work/db-$arch"
-	# The snapshot repo also carries rex-keyring; find(1) order is not
-	# guaranteed, so select the package by its %NAME% field, not by path.
+	# A repo carries several packages (rex, rex-keyring); find(1) order is
+	# not guaranteed, so select the package by its %NAME% field, not by path.
 	desc=""
 	while IFS= read -r d; do
-		[[ "$(field "$d" NAME)" == rex ]] && desc=$d && break
+		[[ "$(field "$d" NAME)" == "$upname" ]] && desc=$d && break
 	done < <(find "$work/db-$arch" -name desc)
 	[[ -n "$desc" ]] || {
-		echo "::error::no rex package in $repo/$arch/rex.db" >&2
+		echo "::error::no $upname package in $repo/$arch/rex.db" >&2
 		exit 1
 	}
 	v=$(field "$desc" VERSION)
@@ -59,14 +72,22 @@ for arch in x86_64 aarch64; do
 	fi
 	sha[$arch]=$(field "$desc" SHA256SUM)
 	file[$arch]=$(field "$desc" FILENAME)
+	# x86_64 or any; the template has to match.
+	[[ $arch == x86_64 ]] && pkgarch=$(field "$desc" ARCH)
 done
 
 upver=${upstream%-*}
 uprel=${upstream##*-}
-[[ "${file[x86_64]}" == "rex-$upver-$uprel-x86_64.pkg.tar.zst" ]] || {
+[[ "${file[x86_64]}" == "$upname-$upver-$uprel-$pkgarch.pkg.tar.zst" ]] || {
 	echo "::error::unexpected file name ${file[x86_64]}" >&2
 	exit 1
 }
+# An arch=any package is the same file under every architecture.
+if [[ "$pkgarch" == any && "${sha[x86_64]}" != "${sha[aarch64]}" ]]; then
+	echo "::warning::$channel: $upname differs between x86_64 and aarch64; skipping"
+	output changed false
+	exit 0
+fi
 
 # What the AUR has now. A package that does not exist yet clones as empty.
 cur_ver="" cur_rel=0 cur_uprel=""
@@ -75,7 +96,7 @@ if git clone -q --depth 1 "https://aur.archlinux.org/$pkgname.git" "$work/aur" 2
 	srcinfo="$work/aur/.SRCINFO"
 	cur_ver=$(sed -n 's/^\tpkgver = //p' "$srcinfo")
 	cur_rel=$(sed -n 's/^\tpkgrel = //p' "$srcinfo")
-	cur_uprel=$(sed -n "s/^\tsource_x86_64 = rex-$cur_ver-\([^-]*\)-x86_64\.pkg\.tar\.zst::.*/\1/p" "$srcinfo")
+	cur_uprel=$(sed -n "s/^\tsource\(_x86_64\)\? = $upname-$cur_ver-\([^-]*\)-\(x86_64\|any\)\.pkg\.tar\.zst::.*/\2/p" "$srcinfo")
 fi
 echo "$pkgname: AUR has ${cur_ver:-nothing}-$cur_rel (upstream rel ${cur_uprel:-?}); $channel has $upstream"
 
@@ -103,18 +124,22 @@ sed -e "s|@CHANNEL@|$channel|" \
 	-e "s|@DESC_SUFFIX@|$suffix|" \
 	-e "s|@SHA_X86_64@|${sha[x86_64]}|" \
 	-e "s|@SHA_AARCH64@|${sha[aarch64]}|" \
-	"$here/PKGBUILD.in" >"$out/PKGBUILD"
+	-e "s|@SHA_ANY@|${sha[x86_64]}|" \
+	"$template" >"$out/PKGBUILD"
 cp "$here/aur.gitignore" "$out/.gitignore"
 
-# Ship upstream's own install hooks (they stop units on removal and restart
-# them on upgrade), taken from the package we are about to point at.
-curl -fsSL --retry 3 -o "$work/pkg" "$repo/x86_64/${file[x86_64]}"
-echo "${sha[x86_64]}  $work/pkg" | sha256sum -c --quiet -
-tar --zstd -xOf "$work/pkg" .INSTALL >"$out/rex.install"
-[[ -s "$out/rex.install" ]] || {
-	echo "::error::${file[x86_64]} has no .INSTALL" >&2
-	exit 1
-}
+# Ship upstream's own install hooks (rex's stop units on removal and restart
+# them on upgrade; rex-keyring's run pacman-key --populate), taken from the
+# package we are about to point at.
+if grep -q '^install=' "$out/PKGBUILD"; then
+	curl -fsSL --retry 3 -o "$work/pkg" "$repo/x86_64/${file[x86_64]}"
+	echo "${sha[x86_64]}  $work/pkg" | sha256sum -c --quiet -
+	tar --zstd -xOf "$work/pkg" .INSTALL >"$out/$upname.install"
+	[[ -s "$out/$upname.install" ]] || {
+		echo "::error::${file[x86_64]} has no .INSTALL" >&2
+		exit 1
+	}
+fi
 
 echo "$pkgname: rendered $upver-$pkgrel into $out"
 output changed true

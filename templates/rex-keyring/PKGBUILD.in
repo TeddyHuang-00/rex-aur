@@ -1,0 +1,37 @@
+# Maintainer: Theodore Huang <teddyhuangnan@gmail.com>
+#
+# Generated from a template by an automated updater;
+# changes made here are overwritten by the next update.
+#
+# Installs the OpenPGP keys that sign Superlogical's Rex pacman repository
+# into /usr/share/pacman/keyrings, and (from upstream's own install hook)
+# runs `pacman-key --populate rex`, which imports them into pacman's keyring
+# and locally signs the keys listed in rex-trusted. Only useful if you add
+# https://pkgs.superlogical.com/rex/arch/<channel> to pacman.conf; the
+# rex-*-bin AUR packages do not need it.
+
+_basename=rex-keyring
+_channel=@CHANNEL@
+pkgname=@PKGNAME@
+pkgver=@PKGVER@
+pkgrel=@PKGREL@
+# Release number of Superlogical's own Arch package, which this repackages.
+_upstream_rel=@UPREL@
+pkgdesc="OpenPGP keys that sign the Superlogical Rex pacman repository"
+arch=("any")
+url="https://www.superlogical.com/rex"
+license=("LicenseRef-Proprietary")
+install=rex-keyring.install
+makedepends=("libarchive")
+
+_repo="https://pkgs.superlogical.com/rex/arch/${_channel}"
+_pkg="${_basename}-${pkgver}-${_upstream_rel}-any.pkg.tar.zst"
+# The same file is published under every architecture; take x86_64's.
+source=("${_pkg}::${_repo}/x86_64/${_pkg}")
+noextract=("${_pkg}")
+sha256sums=('@SHA_ANY@')
+
+package() {
+  bsdtar -xf "$srcdir/${_pkg}" -C "$pkgdir" \
+    --exclude '.PKGINFO' --exclude '.MTREE' --exclude '.INSTALL' --exclude '.BUILDINFO'
+}

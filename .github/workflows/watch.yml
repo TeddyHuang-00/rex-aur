@@ -1,0 +1,58 @@
+# Watches Superlogical's pacman repositories for packages this repository does
+# not track yet (such as rex-keyring once was) and opens an issue for each, so
+# that someone can read what the package does and write its template.
+# Runs every day, or by hand:
+#   gh workflow run watch.yml
+#
+# One issue per (package, channel), titled "New upstream package: NAME
+# (CHANNEL)". An issue with that title, open or closed, stops another being
+# opened: close it to ignore a package for good, or track it in packages.json.
+name: Watch for new upstream packages
+
+on:
+  schedule:
+    - cron: "47 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: List untracked upstream packages
+        run: scripts/watch.sh > new.jsonl
+      - name: Open issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ ! -s new.jsonl ]; then
+            echo "Every upstream package is tracked." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          existing=$(gh issue list --state all --limit 1000 --json title --jq '.[].title')
+          while IFS= read -r pkg; do
+            name=$(jq -r .name <<<"$pkg")
+            channel=$(jq -r .channel <<<"$pkg")
+            title="New upstream package: $name ($channel)"
+            echo "- $name $(jq -r .version <<<"$pkg") on $channel" >> "$GITHUB_STEP_SUMMARY"
+            if grep -Fxq -- "$title" <<<"$existing"; then
+              echo "$title: issue exists"
+              continue
+            fi
+            jq -r --arg url "https://pkgs.superlogical.com/rex/arch/$channel" '
+              "Superlogical'"'"'s `\(.channel)` repository now ships a package this repository does not track.\n\n"
+              + "| | |\n|---|---|\n"
+              + "| Name | `\(.name)` |\n| Version | `\(.version)` |\n| Arch | `\(.arch)` |\n"
+              + "| In | \(.arches | map("`\(.)`") | join(", ")) |\n| Description | \(.desc) |\n\n"
+              + "Repository: \($url)/<arch>/rex.db\n\n"
+              + "To package it: unpack it and read its files and `.INSTALL`, write "
+              + "`templates/\(.name)/PKGBUILD.in`, add an entry to `packages.json`, and "
+              + "run `scripts/render.sh <pkgname> /tmp/out` to check it. "
+              + "To ignore it, close this issue."' <<<"$pkg" > body.md
+            gh issue create --title "$title" --body-file body.md
+          done < new.jsonl

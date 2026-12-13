@@ -1,9 +1,11 @@
 # Keeps the Rex packages on the AUR in step with Superlogical's own pacman
-# repositories: rex-bin (stable), rex-preview-bin and rex-snapshot-bin.
+# repositories. The packages are listed in packages.json: rex-bin (stable),
+# rex-preview-bin, rex-snapshot-bin and rex-keyring.
 # Runs every day, or by hand:
-#   gh workflow run update.yml                      # check every channel
-#   gh workflow run update.yml -f channel=preview   # just one
-#   gh workflow run update.yml -f force=true        # republish the template (pkgrel+1)
+#   gh workflow run update.yml                        # check every package
+#   gh workflow run update.yml -f channel=preview     # one channel's packages
+#   gh workflow run update.yml -f package=rex-keyring # one package
+#   gh workflow run update.yml -f force=true          # republish the template (pkgrel+1)
 name: Update AUR packages
 
 on:
@@ -15,6 +17,10 @@ on:
         description: Channel to check (empty for all)
         type: choice
         options: ["", stable, preview, snapshot]
+        default: ""
+      package:
+        description: AUR package to check (empty for all)
+        type: string
         default: ""
       force:
         description: Publish even if upstream is unchanged (bumps pkgrel)
@@ -34,12 +40,19 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
+      - uses: actions/checkout@v7
       - id: matrix
         env:
           CHANNEL: ${{ inputs.channel }}
+          PACKAGE: ${{ inputs.package }}
         run: |
-          all='[{"channel":"stable","pkgname":"rex-bin"},{"channel":"preview","pkgname":"rex-preview-bin"},{"channel":"snapshot","pkgname":"rex-snapshot-bin"}]'
-          echo "matrix=$(jq -c --arg c "$CHANNEL" '[.[] | select($c == "" or .channel == $c)]' <<<"$all")" >> "$GITHUB_OUTPUT"
+          matrix=$(jq -c --arg c "$CHANNEL" --arg p "$PACKAGE" \
+            '[.[] | select(($c == "" or .channel == $c) and ($p == "" or .pkgname == $p))]' packages.json)
+          if [ "$matrix" = "[]" ]; then
+            echo "::error::No package in packages.json matches channel '$CHANNEL' and package '$PACKAGE'."
+            exit 1
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   update:
     needs: setup
@@ -57,7 +70,7 @@ jobs:
         id: render
         env:
           FORCE: ${{ inputs.force || 'false' }}
-        run: scripts/render.sh "${{ matrix.channel }}" "${{ matrix.pkgname }}" "out/${{ matrix.pkgname }}"
+        run: scripts/render.sh "${{ matrix.pkgname }}" "out/${{ matrix.pkgname }}"
       - name: Show the PKGBUILD
         if: steps.render.outputs.changed == 'true'
         run: cat "out/${{ matrix.pkgname }}/PKGBUILD"

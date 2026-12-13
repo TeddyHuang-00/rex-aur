@@ -1,0 +1,6 @@
+[
+  { "pkgname": "rex-bin", "channel": "stable", "upstream": "rex" },
+  { "pkgname": "rex-preview-bin", "channel": "preview", "upstream": "rex" },
+  { "pkgname": "rex-snapshot-bin", "channel": "snapshot", "upstream": "rex" },
+  { "pkgname": "rex-keyring", "channel": "snapshot", "upstream": "rex-keyring" }
+]
