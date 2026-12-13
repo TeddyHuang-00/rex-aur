@@ -38,8 +38,13 @@ upstream=""
 for arch in x86_64 aarch64; do
 	mkdir -p "$work/db-$arch"
 	curl -fsSL --retry 3 "$repo/$arch/rex.db" | tar -xz -C "$work/db-$arch"
-	desc=$(find "$work/db-$arch" -name desc | head -n1)
-	[[ -n "$desc" && "$(field "$desc" NAME)" == rex ]] || {
+	# The snapshot repo also carries rex-keyring; find(1) order is not
+	# guaranteed, so select the package by its %NAME% field, not by path.
+	desc=""
+	while IFS= read -r d; do
+		[[ "$(field "$d" NAME)" == rex ]] && desc=$d && break
+	done < <(find "$work/db-$arch" -name desc)
+	[[ -n "$desc" ]] || {
 		echo "::error::no rex package in $repo/$arch/rex.db" >&2
 		exit 1
 	}
